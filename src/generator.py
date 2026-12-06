@@ -197,9 +197,10 @@ _GENERATION_SYSTEM_PROMPT = (
 
 
 _GREETING_OR_HELP_RE = re.compile(
-    r"^(?:xin\s+chao|chao(?:\s+ban|\s+crema|\s+ad|\s+bot)?|hello|hi|hey|alo|"
-    r"ban\s+la\s+ai|crema\s+la\s+gi|ban\s+giup\s+duoc\s+gi(?:\s+cho\s+toi)?|"
-    r"co\s+the\s+hoi\s+gi|huong\s+dan(?:\s+su\s+dung)?|ban\s+lam\s+duoc\s+gi)[\s\?\!\.,]*$"
+    r"^(?:(?:xin\s+chao|chao(?:\s+ban|\s+crema|\s+ad|\s+bot)?|hello|hi|hey|alo)[\s,\!\.\?]*)+$|"
+    r"^(?:(?:xin\s+chao|chao(?:\s+ban|\s+crema|\s+ad|\s+bot)?|hello|hi|hey|alo)[\s,\!\.]*)?"
+    r"(?:ban\s+la\s+ai|crema\s+la\s+gi|ban\s+giup\s+duoc\s+gi(?:\s+cho\s+toi|\s+khong)?|"
+    r"co\s+the\s+hoi\s+(?:nhung\s+)?gi|huong\s+dan(?:\s+su\s+dung)?|ban\s+lam\s+duoc\s+gi(?:\s+vay)?)[\s\?\!\.,]*$"
 )
 
 _POLICY_HINT_RE = re.compile(
