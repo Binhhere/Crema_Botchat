@@ -27,12 +27,13 @@ DOC_NATURE_LABELS: dict[str, str] = {
 # Gemini model settings (configured here for Stage 2+)
 EMBEDDING_MODEL = os.getenv("CREMA_EMBEDDING_MODEL", "gemini-embedding-001")
 EMBEDDING_OUTPUT_DIM = int(os.getenv("CREMA_EMBEDDING_DIM", "768"))
-GENERATION_MODEL = os.getenv("CREMA_GENERATION_MODEL", "gemini-3.6-flash")
-REWRITER_MODEL = os.getenv("CREMA_REWRITER_MODEL", "gemini-3.6-flash")
+GENERATION_MODEL = os.getenv("CREMA_GENERATION_MODEL", "gemini-3.5-flash-lite")
+REWRITER_MODEL = os.getenv("CREMA_REWRITER_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_FLASH_MODELS: tuple[str, ...] = (
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-3.1-flash-lite",
+    "gemini-3.7-flash",
 )
 
 # Calibrated retrieval gates (calibrated on 36-item Calibration Set in Stage 4)
@@ -56,8 +57,27 @@ def _get_env_with_reload(var_name: str) -> str | None:
 
 
 def get_gemini_api_key() -> str | None:
-    """Return GEMINI_API_KEY from environment, reloading .env once if empty."""
+    """Return primary GEMINI_API_KEY (API 1) from environment, reloading .env once if empty."""
     return _get_env_with_reload("GEMINI_API_KEY")
+
+
+def get_gemini_api_key_2() -> str | None:
+    """Return secondary GEMINI_API_KEY_2 (API 2) from environment, reloading .env once if empty."""
+    return _get_env_with_reload("GEMINI_API_KEY_2")
+
+
+def get_gemini_api_key_3() -> str | None:
+    """Return tertiary GEMINI_API_KEY_3 (API 3) from environment, reloading .env once if empty."""
+    return _get_env_with_reload("GEMINI_API_KEY_3")
+
+
+def get_gemini_api_keys() -> list[str]:
+    """Return deduplicated list of configured Gemini API keys in priority order."""
+    keys: list[str] = []
+    for key in (get_gemini_api_key(), get_gemini_api_key_2(), get_gemini_api_key_3()):
+        if key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def get_hr_api_key() -> str | None:

@@ -33,12 +33,10 @@ htmlcov/
 *.faiss
 *.pkl
 *.npy
+!data/cache/embeddings_vectors.npy
 chroma_db/
 qdrant_storage/
-data/cache/
-data/raw/
 data/processed/
-data/ingested/
 eval/eval_checkpoint_progress.json
 
 # Logs and temporary files

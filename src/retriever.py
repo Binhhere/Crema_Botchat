@@ -11,7 +11,13 @@ from google.genai import types
 from rank_bm25 import BM25Okapi
 
 from src.config import TAU_COSINE_FLOOR, TAU_COSINE_REJECT
-from src.indexer import VectorIndex, call_gemini_with_backoff, get_genai_client, l2_normalize
+from src.indexer import (
+    VectorIndex,
+    call_gemini_with_backoff,
+    call_with_key_failover,
+    get_genai_client,
+    l2_normalize,
+)
 from src.models import Chunk, GateReason, RetrievalResult, RetrievedCandidate
 from src.rewriter import rewrite_query
 
@@ -124,11 +130,16 @@ class HybridRetriever:
             output_dimensionality=self.index.output_dim,
         )
         resp = call_gemini_with_backoff(
-            lambda: resolved_client.models.embed_content(
-                model=self.index.embedding_model,
-                contents=query,
-                config=cfg,
-            )
+            lambda: call_with_key_failover(
+                lambda c: c.models.embed_content(
+                    model=self.index.embedding_model,
+                    contents=query,
+                    config=cfg,
+                ),
+                client=resolved_client,
+            ),
+            max_retries=1,
+            initial_delay=1.5,
         )
         vec = np.asarray(resp.embeddings[0].values, dtype=np.float32)
         return l2_normalize(vec)

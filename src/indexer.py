@@ -6,6 +6,7 @@ import hashlib
 import json
 import random
 import re
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -26,6 +27,7 @@ from src.config import (
     EMBEDDING_MODEL,
     EMBEDDING_OUTPUT_DIM,
     get_gemini_api_key,
+    get_gemini_api_keys,
 )
 from src.loader import load_document
 from src.models import Chunk, IndexBuildStats
@@ -59,12 +61,77 @@ def l2_normalize(vectors: np.ndarray) -> np.ndarray:
     return (arr / np.maximum(norms, 1e-12)).astype(np.float32)
 
 
+_KEY_LOCK = threading.Lock()
+_ACTIVE_KEY_INDEX = 0
+_CLIENT_POOL: dict[str, genai.Client] = {}
+
+
+def _get_pooled_client(api_key: str) -> genai.Client:
+    with _KEY_LOCK:
+        cached = _CLIENT_POOL.get(api_key)
+        if cached is None:
+            cached = genai.Client(api_key=api_key)
+            _CLIENT_POOL[api_key] = cached
+        return cached
+
+
 def get_genai_client(api_key: str | None = None) -> genai.Client:
-    """Create a Google GenAI client using the configured GEMINI_API_KEY."""
-    resolved = (api_key or get_gemini_api_key() or "").strip()
-    if not resolved:
+    """Create or return a pooled Google GenAI client using active GEMINI_API_KEY / GEMINI_API_KEY_2."""
+    if api_key is not None and api_key.strip():
+        return genai.Client(api_key=api_key.strip())
+    keys = get_gemini_api_keys()
+    if not keys:
+        resolved = (get_gemini_api_key() or "").strip()
+        if not resolved:
+            raise RuntimeError("GEMINI_API_KEY is not configured in environment or .env.")
+        keys = [resolved]
+    with _KEY_LOCK:
+        idx = _ACTIVE_KEY_INDEX % len(keys)
+    return _get_pooled_client(keys[idx])
+
+
+def is_quota_error(exc: Exception) -> bool:
+    """Return True when exception indicates Gemini API 429 / RESOURCE_EXHAUSTED quota limit."""
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        msg_upper = str(exc).upper()
+        return code == 429 or "RESOURCE_EXHAUSTED" in msg_upper or "429" in msg_upper
+    msg_upper = str(exc).upper()
+    return "429" in msg_upper and "RESOURCE_EXHAUSTED" in msg_upper
+
+
+def call_with_key_failover[T](
+    fn_for_client: Callable[[Any], T],
+    client: Any | None = None,
+) -> T:
+    """Execute fn using active API key; on 429 cycle through backup keys, and stop if all fail."""
+    global _ACTIVE_KEY_INDEX
+    if client is not None and not isinstance(client, genai.Client):
+        return fn_for_client(client)
+
+    keys = get_gemini_api_keys()
+    if not keys:
         raise RuntimeError("GEMINI_API_KEY is not configured in environment or .env.")
-    return genai.Client(api_key=resolved)
+
+    with _KEY_LOCK:
+        start_idx = _ACTIVE_KEY_INDEX % len(keys)
+
+    last_exc: Exception | None = None
+    for offset in range(len(keys)):
+        idx = (start_idx + offset) % len(keys)
+        cur_client = _get_pooled_client(keys[idx])
+        try:
+            res = fn_for_client(cur_client)
+            if offset > 0:
+                with _KEY_LOCK:
+                    _ACTIVE_KEY_INDEX = idx
+            return res
+        except Exception as exc:
+            last_exc = exc
+            if not is_quota_error(exc):
+                raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def _extract_retry_delay_seconds(exc: Exception) -> float | None:
@@ -79,18 +146,18 @@ def call_gemini_with_backoff[T](
     max_retries: int = 6,
     initial_delay: float = 4.0,
 ) -> T:
-    """Execute a Gemini SDK call with exponential backoff on 429 and transient errors."""
+    """Execute a Gemini SDK call with exponential backoff on transient errors (stops fast on 429 quota)."""
     last_exc: Exception | None = None
     for attempt in range(max_retries + 1):
         try:
             return fn()
         except (genai_errors.APIError, httpx.HTTPError, TimeoutError, ConnectionError) as exc:
             last_exc = exc
+            if is_quota_error(exc):
+                raise
             if isinstance(exc, genai_errors.APIError):
                 code = getattr(exc, "code", None)
-                msg_upper = str(exc).upper()
-                is_rate_limit = code == 429 or "RESOURCE_EXHAUSTED" in msg_upper or "429" in msg_upper
-                is_transient = is_rate_limit or (code is not None and code >= 500)
+                is_transient = code is not None and code >= 500
                 if not is_transient and code in (400, 401, 403, 404):
                     raise
             if attempt >= max_retries:
@@ -241,11 +308,16 @@ def _embed_document_batch(
         output_dimensionality=output_dim,
     )
     resp = call_gemini_with_backoff(
-        lambda: client.models.embed_content(
-            model=embedding_model,
-            contents=texts,
-            config=cfg,
-        )
+        lambda: call_with_key_failover(
+            lambda c: c.models.embed_content(
+                model=embedding_model,
+                contents=texts,
+                config=cfg,
+            ),
+            client=client,
+        ),
+        max_retries=2,
+        initial_delay=1.5,
     )
     rows = [emb.values for emb in resp.embeddings]
     if len(rows) != len(texts):

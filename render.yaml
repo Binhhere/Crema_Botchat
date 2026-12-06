@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: crema-rag-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /v1/health
+    envVars:
+      - key: CREMA_CORS_ORIGINS
+        value: https://ildtodaycofffe.netlify.app
+      - key: CREMA_RATE_LIMIT_PER_MIN
+        value: "20"
+      - key: DB_BACKEND
+        value: sqlite
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
+      - key: GEMINI_API_KEY_3
+        sync: false
+      - key: HR_API_KEY
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false

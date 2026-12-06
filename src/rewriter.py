@@ -11,12 +11,18 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.config import FALLBACK_FLASH_MODELS, REWRITER_MODEL
-from src.indexer import call_gemini_with_backoff, get_genai_client
+from src.indexer import (
+    call_gemini_with_backoff,
+    call_with_key_failover,
+    get_genai_client,
+    is_quota_error,
+)
 from src.models import RewriteReason, RewriteResult
 
 _ALPHA_WORD_RE = re.compile(r"[^\W\d_]+", flags=re.UNICODE)
 _COREF_RE = re.compile(
-    r"(?<!\w)(?:đó|này|ấy|trên|vừa nêu|như trên|còn|thế còn|thế|vậy|bao nhiêu|mức nào|sao)(?!\w)",
+    r"^\s*(?:còn|thế|vậy)(?!\w)|"
+    r"(?<!\w)(?:đó|này|ấy|trên|vừa nêu|như trên|còn nếu|thế còn|vậy thì|trường hợp đó|mức đó|chế độ đó)(?!\w)",
     flags=re.IGNORECASE,
 )
 
@@ -101,37 +107,50 @@ def rewrite_query(
         else f"Câu hỏi cần khôi phục dấu: {cleaned_query}"
     )
 
-    cfg = types.GenerateContentConfig(
-        system_instruction=_REWRITE_SYSTEM_PROMPT,
-        temperature=0.0,
-        max_output_tokens=256,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
-        http_options=types.HttpOptions(
-            timeout=20000,
-            retry_options=types.HttpRetryOptions(attempts=2),
-        ),
-    )
     candidate_models = [model, *[m for m in FALLBACK_FLASH_MODELS if m != model]]
     resp = None
     last_exc: Exception | None = None
-    for candidate_model in candidate_models:
-        try:
-            resp = call_gemini_with_backoff(
-                lambda m=candidate_model: resolved_client.models.generate_content(
-                    model=m,
-                    contents=user_prompt,
-                    config=cfg,
+    for pass_idx in range(2):
+        if pass_idx == 1:
+            if last_exc is not None and is_quota_error(last_exc):
+                break
+            import time as _time
+            _time.sleep(1.5)
+        for candidate_model in candidate_models:
+            cfg_kwargs: dict[str, Any] = {
+                "system_instruction": _REWRITE_SYSTEM_PROMPT,
+                "temperature": 0.0,
+                "max_output_tokens": 256,
+                "http_options": types.HttpOptions(
+                    timeout=10000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
                 ),
-                max_retries=1,
-                initial_delay=1.5,
-            )
+            }
+            if candidate_model != "gemini-3.5-flash-lite":
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            cfg = types.GenerateContentConfig(**cfg_kwargs)
+            try:
+                resp = call_gemini_with_backoff(
+                    lambda m=candidate_model, c=cfg: call_with_key_failover(
+                        lambda cl: cl.models.generate_content(
+                            model=m,
+                            contents=user_prompt,
+                            config=c,
+                        ),
+                        client=resolved_client,
+                    ),
+                    max_retries=0,
+                    initial_delay=0.0,
+                )
+                break
+            except (genai_errors.APIError, httpx.HTTPError, TimeoutError, ConnectionError) as exc:
+                last_exc = exc
+                if isinstance(exc, genai_errors.APIError):
+                    code = getattr(exc, "code", None)
+                    if code not in (404, 429, 500, 503, 504):
+                        raise
+        if resp is not None:
             break
-        except (genai_errors.APIError, httpx.HTTPError, TimeoutError, ConnectionError) as exc:
-            last_exc = exc
-            if isinstance(exc, genai_errors.APIError):
-                code = getattr(exc, "code", None)
-                if code not in (404, 429, 500, 503, 504):
-                    raise
     if resp is None:
         assert last_exc is not None
         raise last_exc

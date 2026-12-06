@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import shutil
 import threading
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from src.chunker import chunk_document
@@ -36,6 +50,28 @@ from src.retriever import HybridRetriever
 from src.storage import BacklogStore, create_backlog_store
 
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-IP sliding window rate limiter (default 20 req / 60s)."""
+
+    def __init__(self, limit: int = 20, window_seconds: float = 60.0) -> None:
+        self.limit = max(1, limit)
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            dq = self._hits[key]
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= self.limit:
+                return False
+            dq.append(now)
+            return True
 
 
 class _RuntimeContainer:
@@ -170,6 +206,8 @@ def create_app(
     vector_index: VectorIndex | None = None,
     backlog_store: BacklogStore | None = None,
     load_persisted_ingested: bool = True,
+    enable_rate_limit: bool | None = None,
+    rate_limit_per_min: int | None = None,
 ) -> FastAPI:
     """Create FastAPI application instance with isolated paths/dependencies."""
     runtime = _RuntimeContainer(
@@ -183,10 +221,50 @@ def create_app(
         load_persisted_ingested=load_persisted_ingested,
     )
 
+    if enable_rate_limit is None:
+        rate_limit_active = (
+            os.getenv("CREMA_DISABLE_RATE_LIMIT", "").strip() != "1"
+            and "PYTEST_CURRENT_TEST" not in os.environ
+        )
+    else:
+        rate_limit_active = enable_rate_limit
+
+    limit_val = rate_limit_per_min or int(os.getenv("CREMA_RATE_LIMIT_PER_MIN", "20"))
+    limiter = _SlidingWindowRateLimiter(limit=limit_val, window_seconds=60.0)
+    rate_limit_msg = (
+        f"Bạn đang gửi yêu cầu quá nhanh để chống spam (giới hạn {limit_val} lượt/phút). "
+        "Vui lòng đợi 1 phút rồi thử lại nhé."
+    )
+
+    def _enforce_rate_limit(request: Request) -> None:
+        if not rate_limit_active:
+            return
+        fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        client_ip = fwd or (request.client.host if request.client else "unknown")
+        if not limiter.allow(client_ip):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=rate_limit_msg,
+                headers={"Retry-After": "60"},
+            )
+
     fastapi_app = FastAPI(
         title="Crema HR & HSE Policy RAG API",
         version="1.0.0",
         description="Verified policy assistant with deterministic citation verification and k-anonymity.",
+    )
+    cors_origins = [
+        o.strip()
+        for o in os.getenv("CREMA_CORS_ORIGINS", "https://ildtodaycofffe.netlify.app").split(",")
+        if o.strip()
+    ]
+    fastapi_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
     )
     fastapi_app.state.runtime = runtime
 
@@ -217,7 +295,8 @@ def create_app(
 
     @fastapi_app.post("/v1/chat", response_model=ChatResponse)
     @fastapi_app.post("/v1/ask", response_model=ChatResponse)
-    def chat_endpoint(req: ChatRequest) -> ChatResponse:
+    def chat_endpoint(req: ChatRequest, request: Request) -> ChatResponse:
+        _enforce_rate_limit(request)
         _, retriever = runtime.ensure_retriever()
         res = ask_policy(
             query=req.query,
@@ -234,8 +313,10 @@ def create_app(
 
     @fastapi_app.get("/v1/backlog")
     def get_backlog(
+        request: Request,
         _role_key: str = Depends(require_staff_api_key),
     ) -> dict[str, Any]:
+        _enforce_rate_limit(request)
         items = runtime.get_store().list_public_backlog(min_hits=K_ANONYMITY_MIN_HITS)
         return {
             "k_anonymity_min_hits": K_ANONYMITY_MIN_HITS,
@@ -245,10 +326,12 @@ def create_app(
 
     @fastapi_app.post("/v1/ingest", response_model=IngestResponse)
     async def ingest_document(
+        request: Request,
         _role_key: str = Depends(require_staff_api_key),
         file: Annotated[UploadFile | None, File()] = None,
         preset: Annotated[str | None, Query()] = None,
     ) -> IngestResponse:
+        _enforce_rate_limit(request)
         ingested_dir.mkdir(parents=True, exist_ok=True)
         target_path: Path
 

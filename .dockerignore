@@ -1,0 +1,16 @@
+.git
+.venv
+.env
+.ruff_cache
+.pytest_cache
+__pycache__
+**/__pycache__
+*.pyc
+tests
+update_v2
+data/crema_backlog.db
+eval/eval_checkpoint_progress.json
+eval/eval_results.json
+eval/eval_report.md
+eval/calibration_set.json
+eval/heldout_test_set.json

@@ -112,6 +112,8 @@ def _canonicalize_numeric_token(tok: str) -> set[str]:
 def extract_canonical_numbers(text: str, include_unscaled: bool = False) -> set[str]:
     """Extract canonical numeric representations (incl. Vietnamese unit scales) for grounding."""
     nfc = unicodedata.normalize("NFC", text)
+    if not include_unscaled:
+        nfc = re.sub(r"(?m)^\s*\d+\.\s+", "", nfc)
     results: set[str] = set()
 
     def _replace_scaled(match: re.Match[str]) -> str:
@@ -132,6 +134,50 @@ def extract_canonical_numbers(text: str, include_unscaled: bool = False) -> set[
     for tok in _NUMBER_TOKEN_RE.findall(remainder):
         results.update(_canonicalize_numeric_token(tok))
     return results
+
+
+def _build_short_label(chunk: Chunk) -> str:
+    """Build compact frontend badge label from doc_id and section_code."""
+    doc_id = chunk.doc_id
+    if doc_id.startswith("01_nd88_2020"):
+        prefix = "NĐ 88/2020"
+    elif doc_id.startswith("02_tt28_2021"):
+        prefix = "TT 28/2021"
+    elif doc_id.startswith("03_nd145_2020"):
+        prefix = "NĐ 145/2020"
+    elif doc_id.startswith("04_nike_cls_2020"):
+        prefix = "Nike CLS"
+    elif doc_id.startswith("extra_05_so_tay_nha_thau"):
+        prefix = "Sổ tay Nhà thầu"
+    elif doc_id.startswith("06_faq_tong_hop_crema"):
+        prefix = "FAQ Crema"
+    else:
+        prefix = chunk.doc_title[:28]
+    return f"{prefix} · {chunk.section_code}"
+
+
+def _extract_source_excerpt(chunk_text: str, cleaned_quote: str, max_chars: int = 900) -> str:
+    """Return clean chunk content (up to ~900 chars) centered around cleaned_quote."""
+    clean_text = unicodedata.normalize("NFC", chunk_text).strip()
+    if len(clean_text) <= max_chars:
+        return clean_text
+    norm_quote = normalize_for_quote_match(cleaned_quote, join_hyphen_tight=False)
+    idx = clean_text.find(cleaned_quote)
+    if idx < 0 and norm_quote:
+        idx = clean_text.lower().find(norm_quote[:40].lower())
+    if idx < 0:
+        return clean_text[:max_chars].rstrip()
+    half = max_chars // 2
+    start = max(0, idx - half)
+    end = min(len(clean_text), start + max_chars)
+    if end - start < max_chars:
+        start = max(0, end - max_chars)
+    excerpt = clean_text[start:end].strip()
+    if start > 0:
+        excerpt = f"…{excerpt}"
+    if end < len(clean_text):
+        excerpt = f"{excerpt}…"
+    return excerpt
 
 
 def build_verified_citation(chunk: Chunk, cleaned_quote: str) -> VerifiedCitation:
@@ -158,6 +204,8 @@ def build_verified_citation(chunk: Chunk, cleaned_quote: str) -> VerifiedCitatio
         partial_expiry_warning=chunk.partial_expiry_warning,
         display_label=display_label,
         verbatim_quote=cleaned_quote,
+        short_label=_build_short_label(chunk),
+        source_excerpt=_extract_source_excerpt(chunk.text, cleaned_quote),
     )
 
 

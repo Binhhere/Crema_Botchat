@@ -1,3 +1,13 @@
+---
+title: Crema HR & HSE Policy RAG
+emoji: ☕
+colorFrom: yellow
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Crema HR & HSE Policy RAG (iLD Coffee — ICPC 200)
 
 Trợ lý AI Hỏi đáp Chính sách Nhân sự & An toàn lao động (Greenfield PoC) dành cho kỹ sư nhà máy, nhân sự vận hành và phòng Nhân sự (iLD Coffee Vietnam). Hệ thống được thiết kế theo nguyên tắc **không bịa đặt số liệu**, **trích dẫn xác thực từ văn bản gốc** và **bảo vệ danh tính người hỏi ($k$-anonymity)**.

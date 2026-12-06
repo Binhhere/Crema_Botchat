@@ -166,6 +166,7 @@ class LLMGenerationOutput(BaseModel):
     intent: IntentCategory
     answer_friendly: str
     citations: list[LLMCitationItem] = Field(default_factory=list)
+    follow_up_suggestions: list[str] = Field(default_factory=list)
 
 
 class VerifiedCitation(BaseModel):
@@ -183,6 +184,8 @@ class VerifiedCitation(BaseModel):
     partial_expiry_warning: bool = False
     display_label: str
     verbatim_quote: str
+    short_label: str = ""
+    source_excerpt: str = ""
 
 
 class VerificationReport(BaseModel):
@@ -201,11 +204,14 @@ class PolicyAnswerResult(BaseModel):
     intent: IntentCategory
     answer: str
     citations: list[VerifiedCitation] = Field(default_factory=list)
+    follow_up_suggestions: list[str] = Field(default_factory=list)
     has_partial_expiry_warning: bool = False
     verification: VerificationReport | None = None
     retrieval: RetrievalResult | None = None
     latency_ms: float = 0.0
     api_calls: int = 0
+    model_used: str = ""
+    cache_hit: Literal["none", "golden_faq", "semantic_cache"] = "none"
 
 
 class BacklogEntry(BaseModel):
