@@ -32,6 +32,27 @@ _EXPLICIT_HSE_CODE_RE = re.compile(r"\b(loto|ptw|ppe)\b")
 _ARTICLE_RANGE_RE = re.compile(r"^Điều\s+(\d+)(?:\s*[–-]\s*(\d+))?$")
 
 
+_SYNONYM_EXPANSIONS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:chan\s+thuong|bi\s+thuong|tai\s+nan)\b"), "tai nạn lao động bệnh nghề nghiệp"),
+    (re.compile(r"\b(?:kham\s+benh|di\s+vien|benh\s+vien|chua\s+benh)\b"), "khám bệnh nghề nghiệp bảo hiểm y tế"),
+    (re.compile(r"\b(?:do\s+bao\s+ho|bao\s+ho\s+lao\s+dong|dong\s+phuc|giay\s+bao\s+ho|mu\s+bao\s+ho)\b"), "PPE thiết bị bảo hộ cá nhân"),
+    (re.compile(r"\b(?:tang\s+ca|lam\s+them)\b"), "làm thêm giờ"),
+    (re.compile(r"\b(?:phep\s+nam|nghi\s+phep|nghi\s+(?:trong\s+)?1\s+nam|nghi\s+may\s+ngay)\b"), "nghỉ hằng năm phép năm"),
+)
+
+
+def _expand_everyday_synonyms(query: str) -> str:
+    """Append domain legal/HSE terms for everyday Vietnamese queries during search only."""
+    unaccented = strip_vietnamese_accents(query)
+    additions: list[str] = []
+    for pat, extra in _SYNONYM_EXPANSIONS:
+        if pat.search(unaccented):
+            additions.append(extra)
+    if not additions:
+        return query
+    return f"{query.strip()} ({' '.join(additions)})"
+
+
 def strip_vietnamese_accents(text: str) -> str:
     """Convert Vietnamese text into lowercase unaccented ASCII-compatible string."""
     nfc = unicodedata.normalize("NFC", text).replace("đ", "d").replace("Đ", "D")
@@ -166,9 +187,10 @@ class HybridRetriever:
                 api_calls=0,
             )
 
-        q_vec = self.embed_query(query, client=client)
+        search_query = _expand_everyday_synonyms(query)
+        q_vec = self.embed_query(search_query, client=client)
         dense_scores = self.index.embeddings @ q_vec
-        q_tokens = tokenize_unaccented_bigrams(query)
+        q_tokens = tokenize_unaccented_bigrams(search_query)
         bm25_scores = (
             np.asarray(self.bm25.get_scores(q_tokens), dtype=np.float64)
             if q_tokens

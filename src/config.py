@@ -36,8 +36,8 @@ FALLBACK_FLASH_MODELS: tuple[str, ...] = (
     "gemini-3.7-flash",
 )
 
-# Calibrated retrieval gates (calibrated on 36-item Calibration Set in Stage 4)
-TAU_COSINE_REJECT = float(os.getenv("CREMA_TAU_COSINE_REJECT", "0.69"))
+# Calibrated retrieval gates (calibrated on 36-item Calibration Set in Stage 4; tuned for everyday synonyms)
+TAU_COSINE_REJECT = float(os.getenv("CREMA_TAU_COSINE_REJECT", "0.65"))
 TAU_COSINE_FLOOR = float(os.getenv("CREMA_TAU_COSINE_FLOOR", "0.62"))
 
 # Auth & storage settings (Stage 5)
